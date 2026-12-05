@@ -1,0 +1,4 @@
+FROM postgres:16
+
+ENV POSTGRES_USER=lesson_user \
+    POSTGRES_DB=lesson_db
