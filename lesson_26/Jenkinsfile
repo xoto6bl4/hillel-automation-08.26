@@ -1,0 +1,85 @@
+pipeline {
+    agent any
+
+    options {
+        skipDefaultCheckout()
+        disableConcurrentBuilds()
+        timeout(time: 15, unit: 'MINUTES')
+    }
+
+    triggers {
+        pollSCM('H/2 * * * *')
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                deleteDir()
+                checkout scm
+            }
+        }
+
+        stage('Install dependencies') {
+            steps {
+                script {
+                    env.COMPOSE_PROJECT_NAME = 'lesson26-' + powershell(
+                        returnStdout: true, script: "[guid]::NewGuid().ToString('N')"
+                    ).trim()
+                    env.POSTGRES_PASSWORD = powershell(
+                        returnStdout: true, script: "[guid]::NewGuid().ToString('N')"
+                    ).trim()
+                }
+                dir('lesson_26') {
+                    bat 'docker compose build app'
+                }
+            }
+        }
+
+        stage('Run tests') {
+            steps {
+                dir('lesson_26') {
+                    bat 'docker compose up -d --wait db'
+                    catchError(buildResult: 'FAILURE', stageResult: 'FAILURE', catchInterruptions: false) {
+                        bat 'docker compose run --rm app'
+                    }
+                }
+            }
+        }
+
+        stage('Publish test results') {
+            steps {
+                script {
+                    def results = junit testResults: 'lesson_26/test-results/junit.xml'
+                    env.TEST_SUMMARY = "Tests: ${results.passCount} passed, ${results.failCount} failed, ${results.skipCount} skipped (${results.totalCount} total)."
+                    echo env.TEST_SUMMARY
+                }
+                archiveArtifacts artifacts: 'lesson_26/test-results/allure/**'
+            }
+        }
+    }
+
+    post {
+        always {
+            script {
+                def recipient = env.HILLEL_EMAIL_RECIPIENT?.trim()
+                if (recipient) {
+                    def summary = env.TEST_SUMMARY ?: 'No JUnit test results were published.'
+                    mail to: recipient,
+                         subject: "${env.JOB_NAME} #${env.BUILD_NUMBER}: ${currentBuild.currentResult}",
+                         body: "${summary}\n\nJenkins build: ${env.BUILD_URL}"
+                } else {
+                    echo 'Email not sent: HILLEL_EMAIL_RECIPIENT is not configured.'
+                }
+            }
+        }
+        cleanup {
+            script {
+                if (env.COMPOSE_PROJECT_NAME && env.POSTGRES_PASSWORD && fileExists('lesson_26/docker-compose.yml')) {
+                    dir('lesson_26') {
+                        bat 'docker compose down --volumes'
+                    }
+                }
+            }
+        }
+    }
+}
